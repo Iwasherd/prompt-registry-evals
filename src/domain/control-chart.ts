@@ -20,7 +20,9 @@ import { minFailuresForTail } from './stats-math';
  * unlikely under the exact binomial law of the baseline rate: the upper tail
  * must be at most 0.135 % for rule 1 and 2.275 % for rule 2 (the one-sided
  * tails of 3 and 2 sigma). The check only ever raises a limit, and above that
- * variance the chart is the plain sigma rule, unchanged.
+ * variance the chart is the plain sigma rule, unchanged. Later days of a run
+ * of consecutive small high days keep the baseline from before the run, so a
+ * step change on a quiet operation still alarms on its second day.
  *
  * Known limits: the baseline keeps days that were themselves alarms (a long
  * incident lifts p-bar and mutes its own alarm), and daily counts are treated
@@ -102,18 +104,24 @@ function baselineOf(byDay: ReadonlyMap<string, DayCount>, day: string): Baseline
 export function failureControlChart(rows: readonly DayCount[], from: string): ControlChart {
   const byDay = new Map(rows.map((row) => [row.day, row]));
   const points: ControlPoint[] = [];
-  const above2Sigma = new Set<string>();
+  // Days above the 2 sigma line, with the baseline each was judged against.
+  const high2Sigma = new Map<string, Baseline>();
   let pBar = 0;
   for (const row of [...rows].sort((a, b) => (a.day < b.day ? -1 : 1))) {
     if (row.n === 0) continue;
     const p = row.failures / row.n;
-    const baseline = baselineOf(byDay, row.day);
+    const own = baselineOf(byDay, row.day);
     let point: ControlPoint = { day: row.day, n: row.n, p, ucl: 1, alarm: false };
-    if (baseline && row.n >= MIN_DAY_N) {
+    if (own && row.n >= MIN_DAY_N) {
+      // A small-sample run of high days is judged against the baseline from before its first day:
+      // the high days themselves must not raise the bar for the next one (a step change on a
+      // quiet operation would otherwise lift its own limit out of reach).
+      const carried = high2Sigma.get(addDays(row.day, -1));
+      const baseline = carried && isSmallSample(row.n, carried.pBar) ? carried : own;
       const sigma = Math.sqrt((baseline.pBar * (1 - baseline.pBar)) / row.n);
       let ucl = Math.min(baseline.pBar + 3 * sigma, 1);
       let highLine = baseline.pBar + 2 * sigma;
-      if (row.n * baseline.pBar * (1 - baseline.pBar) < NORMAL_APPROX_MIN_VARIANCE - 1e-9) {
+      if (isSmallSample(row.n, baseline.pBar)) {
         // Small sample: lift both limits to the last count the exact binomial tail still allows.
         const above = (alpha: number) =>
           (minFailuresForTail(row.n, baseline.pBar, alpha) - 1) / row.n;
@@ -121,8 +129,8 @@ export function failureControlChart(rows: readonly DayCount[], from: string): Co
         highLine = Math.max(highLine, above(TAIL_2_SIGMA));
       }
       const high = p > highLine;
-      if (high) above2Sigma.add(row.day);
-      const alarm = p > ucl || (high && above2Sigma.has(addDays(row.day, -1)));
+      if (high) high2Sigma.set(row.day, baseline);
+      const alarm = p > ucl || (high && carried !== undefined);
       point = { day: row.day, n: row.n, p, ucl, alarm };
       if (row.day >= from) pBar = baseline.pBar;
     }
@@ -130,4 +138,9 @@ export function failureControlChart(rows: readonly DayCount[], from: string): Co
     if (row.day >= from) points.push(point);
   }
   return { pBar, points };
+}
+
+/** Whether a day of `n` calls against rate `pBar` is too small for the normal limits. */
+function isSmallSample(n: number, pBar: number): boolean {
+  return n * pBar * (1 - pBar) < NORMAL_APPROX_MIN_VARIANCE - 1e-9;
 }

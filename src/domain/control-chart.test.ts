@@ -142,6 +142,45 @@ describe('failureControlChart on small samples', () => {
     ]);
   });
 
+  test('a sustained step change on a quiet operation alarms on its second day and keeps alarming', () => {
+    // 2/10 every day over a clean 3 x 10 baseline. Day one only crosses the 2 sigma line; day two
+    // must be judged against the baseline from before day one, not one that already contains it.
+    const rows = [
+      ...smallBaseline([0, 0, 0], 10),
+      ...[3, 4, 5, 6].map((index) => ({ day: addDays(START, index), n: 10, failures: 2 })),
+    ];
+    const chart = failureControlChart(rows, addDays(START, 3));
+    expect(chart.points.map((x) => x.alarm)).toEqual([false, true, true, true]);
+    expect(chart.points.map((x) => x.ucl)).toEqual([0.2, 0.2, 0.2, 0.2]);
+    expect(chart.pBar).toBe(P_BAR_FLOOR);
+  });
+
+  test('a single 2/10 day does not alarm, and a calm day ends the run', () => {
+    const single = [
+      ...smallBaseline([0, 0, 0], 10),
+      { day: addDays(START, 3), n: 10, failures: 2 },
+    ];
+    expect(failureControlChart(single, addDays(START, 3)).points.map((x) => x.alarm)).toEqual([
+      false,
+    ]);
+    const gap = [
+      ...smallBaseline([0, 0, 0], 10),
+      { day: addDays(START, 3), n: 10, failures: 2 },
+      { day: addDays(START, 4), n: 10, failures: 0 },
+      { day: addDays(START, 5), n: 10, failures: 2 },
+    ];
+    expect(failureControlChart(gap, addDays(START, 3)).points.map((x) => x.alarm)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  test('10 of 10 failing over a clean small baseline alarms at once', () => {
+    const rows = [...smallBaseline([0, 0, 0], 10), { day: addDays(START, 3), n: 10, failures: 10 }];
+    expect(failureControlChart(rows, addDays(START, 3)).points[0]?.alarm).toBe(true);
+  });
+
   test('a moderate sample is covered by the exact tail too', () => {
     // p-bar 0.05, n 100: variance 4.75 < 9. UCL by sigma is 0.05 + 3 * 0.0218 = 0.115, but
     // P(X >= 12) is 0.0045 under Binomial(100, 0.05); 14 is the first count with a tail <= 0.00135.
@@ -151,6 +190,19 @@ describe('failureControlChart on small samples', () => {
     ];
     expect(failureControlChart(rows(12), addDays(START, 4)).points[0]?.alarm).toBe(false);
     expect(failureControlChart(rows(14), addDays(START, 4)).points[0]?.alarm).toBe(true);
+  });
+
+  test('a clearly large sample matches the plain sigma formula exactly', () => {
+    // 1000 calls a day at p-bar 0.05: variance 47.5, far above the cutoff.
+    const sigma = Math.sqrt((0.05 * 0.95) / 1000);
+    expect(1000 * 0.05 * 0.95).toBeGreaterThan(NORMAL_APPROX_MIN_VARIANCE * 5);
+    const at = (failures: number) =>
+      failureControlChart(days([...Array(14).fill(50), failures], 1000), addDays(START, 14))
+        .points[0];
+    expect(at(50)?.ucl).toBe(Math.min(0.05 + 3 * sigma, 1));
+    // UCL 0.0707: 70 of 1000 is under it, 71 is over it.
+    expect(at(70)?.alarm).toBe(false);
+    expect(at(71)?.alarm).toBe(true);
   });
 
   test('a large sample keeps the plain sigma limits', () => {
