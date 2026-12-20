@@ -1,4 +1,6 @@
 -- Quality events: one row per model call, validation or judge verdict. Codes and scores only.
+-- `stage` and `outcome` are small closed sets the stats code knows; a pipeline with other stages
+-- or outcomes adds them here and in `quality-event.ts` together.
 
 CREATE TABLE quality_events (
   id                bigserial PRIMARY KEY,

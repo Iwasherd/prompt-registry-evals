@@ -1,4 +1,5 @@
 import type { RatePair } from './eval-gate';
+import { wilsonInterval } from './stats-math';
 
 /**
  * Aggregates of one eval run. Pure. The summary holds counts,
@@ -122,11 +123,20 @@ function validatorRates(records: readonly EvalCallRecord[]): RatePair | null {
   return { baseline: round(rate('baseline')), candidate: round(rate('candidate')) };
 }
 
+/** Wilson 95 % interval of the arm's format pass rate (over answered calls); null with none. */
+function formatInterval(records: readonly EvalCallRecord[], arm: EvalArm): [number, number] | null {
+  const own = answeredCalls(records, arm);
+  const interval = wilsonInterval(own.filter((record) => record.passed).length, own.length);
+  return interval ? [round(interval[0]), round(interval[1])] : null;
+}
+
 export interface EvalRunAggregates {
   /** Inputs that were evaluated (every arm and rep ran). */
   cases: number;
   reps: number;
   formatPassRate: RatePair;
+  /** Wilson 95 % intervals of the format pass rates: how much the point estimates can be trusted. */
+  formatPassCi95: Record<EvalArm, [number, number] | null>;
   /** Null when the key has no domain validator. */
   validatorPassRate: RatePair | null;
   passK: RatePair;
@@ -143,6 +153,10 @@ export function aggregateEvalCalls(
     formatPassRate: {
       baseline: round(passRate(records, 'baseline')),
       candidate: round(passRate(records, 'candidate')),
+    },
+    formatPassCi95: {
+      baseline: formatInterval(records, 'baseline'),
+      candidate: formatInterval(records, 'candidate'),
     },
     validatorPassRate: validatorRates(records),
     passK: {

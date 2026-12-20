@@ -60,7 +60,9 @@ describe('quality events -> stats -> control chart', () => {
     expect(await alarms.run()).toBe(1);
     expect(sent[0]).toMatchObject({ operation: KEY, day: '2026-12-19', n: 100, failureRate: 0.3 });
     expect(sent[0]?.baselineRate).toBeCloseTo(0.05, 5);
-    expect(sent[0]?.ucl).toBeCloseTo(0.05 + 3 * Math.sqrt((0.05 * 0.95) / 100), 5);
+    // p-bar 0.05 over 100 calls is a small sample (variance 4.75): the limit is the exact binomial one,
+    // 13/100, a little above the sigma limit 0.115.
+    expect(sent[0]?.ucl).toBeCloseTo(0.13, 5);
 
     const calm = await history(6);
     const calmAlarms = createQualityAlarmService({

@@ -1,3 +1,5 @@
+import { minFailuresForTail } from './stats-math';
+
 /**
  * Failure p-chart and alarm rules. For every day d of a
  * group: p = failures / n, the centre line p-bar is the pooled failure rate of
@@ -9,6 +11,21 @@
  * A day with fewer than MIN_DAY_N calls, or a baseline with fewer than
  * MIN_BASELINE_N calls on fewer than MIN_BASELINE_DAYS days, is drawn but
  * never alarms.
+ *
+ * The sigma limits assume a normal approximation of the daily failure count,
+ * which is poor for a small sample against a small baseline rate (2 failures in
+ * 10 calls over a clean baseline is 6 sigma on paper but happens by chance about
+ * once in 230 such days). So when n * p-bar * (1 - p-bar) is below
+ * NORMAL_APPROX_MIN_VARIANCE a day alarms only if its failure count is also
+ * unlikely under the exact binomial law of the baseline rate: the upper tail
+ * must be at most 0.135 % for rule 1 and 2.275 % for rule 2 (the one-sided
+ * tails of 3 and 2 sigma). The check only ever raises a limit, and above that
+ * variance the chart is the plain sigma rule, unchanged.
+ *
+ * Known limits: the baseline keeps days that were themselves alarms (a long
+ * incident lifts p-bar and mutes its own alarm), and daily counts are treated
+ * as independent although events about one subject cluster (overdispersion),
+ * so the limits are somewhat too tight for clustered traffic.
  */
 export const BASELINE_DAYS = 14;
 export const MIN_BASELINE_N = 30;
@@ -21,6 +38,11 @@ export const MIN_DAY_N = 10;
 export const MIN_BASELINE_DAYS = 3;
 /** A baseline of zero failures would make one failed call an alarm. */
 export const P_BAR_FLOOR = 0.01;
+/** One-sided tail of 3 sigma (rule 1) and of 2 sigma (rule 2) under a normal law. */
+export const TAIL_3_SIGMA = 0.00135;
+export const TAIL_2_SIGMA = 0.02275;
+/** Above this n * p-bar * (1 - p-bar) the normal approximation is trusted and no exact check is made. */
+export const NORMAL_APPROX_MIN_VARIANCE = 9;
 
 export interface DayCount {
   /** UTC calendar day, `YYYY-MM-DD`. */
@@ -89,8 +111,16 @@ export function failureControlChart(rows: readonly DayCount[], from: string): Co
     let point: ControlPoint = { day: row.day, n: row.n, p, ucl: 1, alarm: false };
     if (baseline && row.n >= MIN_DAY_N) {
       const sigma = Math.sqrt((baseline.pBar * (1 - baseline.pBar)) / row.n);
-      const ucl = Math.min(baseline.pBar + 3 * sigma, 1);
-      const high = p > baseline.pBar + 2 * sigma;
+      let ucl = Math.min(baseline.pBar + 3 * sigma, 1);
+      let highLine = baseline.pBar + 2 * sigma;
+      if (row.n * baseline.pBar * (1 - baseline.pBar) < NORMAL_APPROX_MIN_VARIANCE - 1e-9) {
+        // Small sample: lift both limits to the last count the exact binomial tail still allows.
+        const above = (alpha: number) =>
+          (minFailuresForTail(row.n, baseline.pBar, alpha) - 1) / row.n;
+        ucl = Math.max(ucl, above(TAIL_3_SIGMA));
+        highLine = Math.max(highLine, above(TAIL_2_SIGMA));
+      }
+      const high = p > highLine;
       if (high) above2Sigma.add(row.day);
       const alarm = p > ucl || (high && above2Sigma.has(addDays(row.day, -1)));
       point = { day: row.day, n: row.n, p, ucl, alarm };

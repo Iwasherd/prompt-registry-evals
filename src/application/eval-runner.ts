@@ -1,4 +1,4 @@
-import { decideEvalGate } from '../domain/eval-gate';
+import { EVAL_GATE_DEFAULTS, type EvalGateThresholds, decideEvalGate } from '../domain/eval-gate';
 import {
   type EvalArm,
   type EvalCallRecord,
@@ -27,6 +27,7 @@ import type {
   OutputSchemaCompiler,
   OutputValidator,
   PromptStore,
+  SamplingParams,
 } from './ports';
 
 export const EVAL_RUN_LIMITS = {
@@ -96,11 +97,22 @@ export function createEvalRunner(deps: {
   clock: Clock;
   logger: Logger;
   limits?: Partial<typeof EVAL_RUN_LIMITS>;
+  /** Gate thresholds; the defaults unless overridden (tests and demos with tiny inputs lower the minimum sample). */
+  gate?: Partial<EvalGateThresholds>;
+  /**
+   * Sampling controls sent with every eval call and recorded in the summary,
+   * so a run can be repeated. Default: temperature 0 and a fixed seed; a
+   * provider that ignores them still reports them as requested, and the
+   * summary says so by naming what was asked, not what was honoured.
+   */
+  sampling?: SamplingParams;
   /** Aborted on shutdown: no new call starts after it, and the run ends `failed` / `shutdown`. */
   signal?: AbortSignal;
 }) {
   const limits = { ...EVAL_RUN_LIMITS, ...deps.limits };
   const now = () => deps.clock.now().getTime();
+  const thresholds = { ...EVAL_GATE_DEFAULTS, ...deps.gate };
+  const sampling: SamplingParams = deps.sampling ?? { temperature: 0, seed: 1 };
 
   async function inputsOf(run: EvalRun): Promise<{ kind: EvalInputs; items: EvalInput[] } | null> {
     const samples = await deps.samples.newest(run.key, limits.maxSamples);
@@ -166,6 +178,7 @@ export function createEvalRunner(deps: {
             input: item.message,
             mode: item.mode,
             requestKey: `eval:${run.id}:${index}:${arm}:${rep}`,
+            sampling,
           });
           if (result.kind === 'unavailable') {
             throw new RunStop('model_unavailable', { code: result.code });
@@ -211,6 +224,8 @@ export function createEvalRunner(deps: {
     const summary = {
       ...aggregates,
       inputCount: inputs.items.length,
+      sampling,
+      minAnsweredPerArm: thresholds.minAnsweredPerArm,
       schemaFallbacks,
       wallMs: now() - startedAt,
     };
@@ -227,10 +242,17 @@ export function createEvalRunner(deps: {
         armsBelowAnsweredShare: lacking,
       });
     }
-    const decision = decideEvalGate({
-      format: aggregates.formatPassRate,
-      validator: aggregates.validatorPassRate,
-    });
+    const decision = decideEvalGate(
+      {
+        format: aggregates.formatPassRate,
+        validator: aggregates.validatorPassRate,
+        answered: {
+          baseline: aggregates.arms.baseline.answered,
+          candidate: aggregates.arms.candidate.answered,
+        },
+      },
+      thresholds,
+    );
     return {
       status: 'done',
       gate: decision.gate,

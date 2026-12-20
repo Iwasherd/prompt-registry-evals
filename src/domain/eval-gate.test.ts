@@ -56,4 +56,25 @@ describe('decideEvalGate', () => {
       'candidate_validator_below_baseline',
     ]);
   });
+
+  test('fails on too few answered calls in either arm, however good the rates look', () => {
+    const format = { baseline: 1, candidate: 1 };
+    const decide = (baseline: number, candidate: number) =>
+      decideEvalGate({ format, validator: null, answered: { baseline, candidate } });
+    expect(EVAL_GATE_DEFAULTS.minAnsweredPerArm).toBe(10);
+    expect(decide(10, 10)).toEqual({ gate: 'pass', reasons: [] });
+    expect(decide(9, 10)).toEqual({ gate: 'fail', reasons: ['sample_too_small'] });
+    expect(decide(10, 3)).toEqual({ gate: 'fail', reasons: ['sample_too_small'] });
+  });
+
+  test('the minimum sample is a threshold and only applies when counts are given', () => {
+    const format = { baseline: 1, candidate: 1 };
+    expect(decideEvalGate({ format, validator: null }).gate).toBe('pass');
+    expect(
+      decideEvalGate(
+        { format, validator: null, answered: { baseline: 4, candidate: 4 } },
+        { ...EVAL_GATE_DEFAULTS, minAnsweredPerArm: 4 },
+      ).gate,
+    ).toBe('pass');
+  });
 });

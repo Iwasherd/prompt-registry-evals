@@ -3,6 +3,7 @@ import {
   MIN_BASELINE_DAYS,
   MIN_BASELINE_N,
   MIN_DAY_N,
+  NORMAL_APPROX_MIN_VARIANCE,
   P_BAR_FLOOR,
   addDays,
   failureControlChart,
@@ -100,6 +101,65 @@ describe('failureControlChart', () => {
   test('skips days without calls', () => {
     const rows = [...days(Array(14).fill(10)), { day: addDays(START, 14), n: 0, failures: 0 }];
     expect(failureControlChart(rows, addDays(START, 14)).points).toEqual([]);
+  });
+});
+
+describe('failureControlChart on small samples', () => {
+  const smallBaseline = (failures: number[], n: number) =>
+    failures.map((count, index) => ({ day: addDays(START, index), n, failures: count }));
+
+  test('2 failures in 10 calls over a clean 3 x 10 baseline do not alarm, 3 do', () => {
+    // Floored p-bar 0.01: the plain UCL is 0.104, but 2/10 happens by chance about once in 230 days.
+    const quiet = [...smallBaseline([0, 0, 0], 10), { day: addDays(START, 3), n: 10, failures: 2 }];
+    const point = failureControlChart(quiet, addDays(START, 3)).points[0];
+    expect(point).toMatchObject({ p: 0.2, alarm: false });
+    // The drawn limit is the exact one, not the optimistic sigma limit.
+    expect(point?.ucl).toBeCloseTo(0.2, 10);
+    const burst = [...smallBaseline([0, 0, 0], 10), { day: addDays(START, 3), n: 10, failures: 3 }];
+    expect(failureControlChart(burst, addDays(START, 3)).points[0]?.alarm).toBe(true);
+  });
+
+  test('rule 2 also needs an exactly unlikely count on both days', () => {
+    // 1/10 is above the 2 sigma line (0.073) but is 9.6 % likely under p-bar 0.01.
+    const oneEach = [
+      ...smallBaseline([0, 0, 0], 10),
+      { day: addDays(START, 3), n: 10, failures: 1 },
+      { day: addDays(START, 4), n: 10, failures: 1 },
+    ];
+    expect(failureControlChart(oneEach, addDays(START, 3)).points.map((x) => x.alarm)).toEqual([
+      false,
+      false,
+    ]);
+    // 2/10 then 3/10: both are exactly unlikely (the baseline has absorbed day one, so day two needs 3).
+    const twoEach = [
+      ...smallBaseline([0, 0, 0], 10),
+      { day: addDays(START, 3), n: 10, failures: 2 },
+      { day: addDays(START, 4), n: 10, failures: 3 },
+    ];
+    expect(failureControlChart(twoEach, addDays(START, 3)).points.map((x) => x.alarm)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  test('a moderate sample is covered by the exact tail too', () => {
+    // p-bar 0.05, n 100: variance 4.75 < 9. UCL by sigma is 0.05 + 3 * 0.0218 = 0.115, but
+    // P(X >= 12) is 0.0045 under Binomial(100, 0.05); 14 is the first count with a tail <= 0.00135.
+    const rows = (failures: number) => [
+      ...smallBaseline([5, 5, 5, 5], 100),
+      { day: addDays(START, 4), n: 100, failures },
+    ];
+    expect(failureControlChart(rows(12), addDays(START, 4)).points[0]?.alarm).toBe(false);
+    expect(failureControlChart(rows(14), addDays(START, 4)).points[0]?.alarm).toBe(true);
+  });
+
+  test('a large sample keeps the plain sigma limits', () => {
+    expect(100 * 0.1 * 0.9).toBeGreaterThanOrEqual(NORMAL_APPROX_MIN_VARIANCE);
+    // 20/100 over p-bar 0.1 is above the sigma UCL (0.19) even though the exact tail is about 0.2 %.
+    const rows = days([...Array(14).fill(10), 20]);
+    const point = failureControlChart(rows, addDays(START, 14)).points[0];
+    expect(point?.ucl).toBeCloseTo(0.19, 10);
+    expect(point?.alarm).toBe(true);
   });
 });
 

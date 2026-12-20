@@ -38,7 +38,48 @@ if (!url) {
         '001_registry.sql',
         '002_evals.sql',
         '003_quality_events.sql',
+        '004_version_immutable.sql',
       ]);
+    });
+
+    test('a version body is immutable in the database, its status is not', async () => {
+      await migrated();
+      await db.unsafe('TRUNCATE audit_log, eval_runs, prompt_rollouts, prompt_versions CASCADE');
+      const sha = 'b'.repeat(64);
+      await db.unsafe(
+        `INSERT INTO prompt_versions (prompt_key, version_no, source, status, body, sha256)
+         VALUES ('immutable_key', 1, 'admin', 'draft', 'original', '${sha}')`,
+      );
+      const attempt = async (statement: string) => {
+        try {
+          await db.unsafe(statement);
+          return 'accepted';
+        } catch (error) {
+          return (error as { errno?: string }).errno ?? 'error';
+        }
+      };
+      // 23001 = restrict_violation.
+      expect(
+        await attempt(
+          "UPDATE prompt_versions SET body = 'edited' WHERE prompt_key = 'immutable_key'",
+        ),
+      ).toBe('23001');
+      expect(
+        await attempt(
+          "UPDATE prompt_versions SET sha256 = repeat('c', 64) WHERE prompt_key = 'immutable_key'",
+        ),
+      ).toBe('23001');
+      expect(await attempt("DELETE FROM prompt_versions WHERE prompt_key = 'immutable_key'")).toBe(
+        '23001',
+      );
+      expect(
+        await attempt(
+          "UPDATE prompt_versions SET status = 'retired', retired_at = now() WHERE prompt_key = 'immutable_key'",
+        ),
+      ).toBe('accepted');
+      const [row] =
+        await db`SELECT body, status FROM prompt_versions WHERE prompt_key = 'immutable_key'`;
+      expect(row).toMatchObject({ body: 'original', status: 'retired' });
     });
 
     test('the schema itself refuses what the domain forbids', async () => {

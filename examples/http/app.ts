@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { type AuditAction, RegistryError, type StatsGroupBy, type StatsWindow } from '../../src';
 import type { Registry } from '../compose';
@@ -13,12 +14,32 @@ const STATUS: Record<string, 400 | 404 | 409 | 422> = {
 
 /**
  * A thin HTTP layer: validate transport data, call ONE use case, map the
- * result. No business rule lives here. Authentication is out of scope for the
- * example: the caller names itself in `x-actor`, which a real deployment would
- * take from its auth middleware.
+ * result. No business rule lives here.
+ *
+ * Every route needs `Authorization: Bearer <adminToken>` (a shared secret
+ * compared in constant time), so the example is not an open admin API. The
+ * acting admin is still named in `x-actor` for the audit trail; a real
+ * deployment would replace both with its own identity provider and take the
+ * actor from the verified session instead of a header.
  */
-export function createApp(registry: Registry) {
+export function createApp(registry: Registry, options: { adminToken: string }) {
+  if (options.adminToken.length < 16) {
+    throw new Error('adminToken must be at least 16 characters');
+  }
+  const expected = Buffer.from(options.adminToken);
   const app = new Hono();
+
+  app.use('*', async (c, next) => {
+    const header = c.req.header('authorization') ?? '';
+    const given = Buffer.from(header.startsWith('Bearer ') ? header.slice(7) : '');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      return c.json(
+        { error: { code: 'UNAUTHORIZED', message: 'Missing or wrong bearer token' } },
+        401,
+      );
+    }
+    await next();
+  });
 
   app.onError((error, c) => {
     if (error instanceof HttpProblem) {

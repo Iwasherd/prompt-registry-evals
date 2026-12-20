@@ -79,6 +79,31 @@ describe('eval runner', () => {
     expect(JSON.stringify(run.summary)).not.toContain('Short summary');
   });
 
+  test('records the sampling controls and the format intervals in the summary', async () => {
+    const h = await createHarness({ model: { respond: validAnswers } });
+    const run = await h.evaluate(KEY, (await h.draft(KEY)).id);
+    expect(
+      h.model.calls.every((c) => c.sampling?.temperature === 0 && c.sampling?.seed === 1),
+    ).toBe(true);
+    const summary = summaryOf(run);
+    expect(summary.sampling).toEqual({ temperature: 0, seed: 1 });
+    expect(summary.minAnsweredPerArm).toBe(1);
+    // 4 of 4 answered calls passed: a perfect rate, but the lower bound shows how little that proves.
+    expect(summary.formatPassCi95.candidate[0]).toBeCloseTo(0.5101, 3);
+    expect(summary.formatPassCi95.candidate[1]).toBe(1);
+  });
+
+  test('a perfect pass rate on too few answered calls fails the gate (default minimum)', async () => {
+    const h = await createHarness({
+      model: { respond: validAnswers },
+      gate: { minAnsweredPerArm: 10 },
+    });
+    const run = await h.evaluate(KEY, (await h.draft(KEY)).id);
+    // 2 smoke inputs x 2 reps = 4 answered calls per arm.
+    expect(run).toMatchObject({ status: 'done', gate: 'fail' });
+    expect(summaryOf(run).gateReasons).toEqual(['sample_too_small']);
+  });
+
   test('prefers recorded samples over smoke inputs, newest first, capped', async () => {
     const h = await createHarness({
       model: { respond: validAnswers },

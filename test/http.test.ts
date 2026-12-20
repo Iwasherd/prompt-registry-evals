@@ -4,17 +4,23 @@ import { createApp } from '../examples/http/app';
 import { InMemoryStore, createDeferredQueue, createMockModelClient } from '../src';
 import { validAnswers } from './harness';
 
+const TOKEN = 'test-admin-token-123';
+
 async function setup() {
   const store = new InMemoryStore();
   const queue = createDeferredQueue();
   const model = createMockModelClient({ respond: validAnswers });
   const registry = await composeRegistry({ store, model, queue, random: () => 0 });
   queue.bind((id) => registry.runner.run(id));
-  const app = createApp(registry);
+  const app = createApp(registry, { adminToken: TOKEN });
   const call = async (method: string, path: string, body?: unknown, actor = 'admin-1') => {
     const response = await app.request(path, {
       method,
-      headers: { 'content-type': 'application/json', ...(actor ? { 'x-actor': actor } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${TOKEN}`,
+        ...(actor ? { 'x-actor': actor } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     // biome-ignore lint/suspicious/noExplicitAny: test helper reading untyped JSON bodies
@@ -90,6 +96,19 @@ describe('HTTP example', () => {
     ]);
   });
 
+  test('every route needs the bearer token', async () => {
+    const { registry } = await setup();
+    const app = createApp(registry, { adminToken: TOKEN });
+    expect((await app.request('/keys')).status).toBe(401);
+    expect((await app.request('/keys', { headers: { authorization: 'Bearer nope' } })).status).toBe(
+      401,
+    );
+    expect(
+      (await app.request('/keys', { headers: { authorization: `Bearer ${TOKEN}` } })).status,
+    ).toBe(200);
+    expect(() => createApp(registry, { adminToken: 'short' })).toThrow();
+  });
+
   test('transport errors: missing actor, bad JSON, unknown key', async () => {
     const { call } = await setup();
     expect((await call('POST', '/keys/summarize_ticket/drafts', { body: 'x' }, '')).status).toBe(
@@ -97,10 +116,10 @@ describe('HTTP example', () => {
     );
     expect((await call('GET', '/keys/nope')).status).toBe(404);
     const response = await (await import('../examples/http/app'))
-      .createApp((await setup()).registry)
+      .createApp((await setup()).registry, { adminToken: TOKEN })
       .request('/keys/summarize_ticket/drafts', {
         method: 'POST',
-        headers: { 'x-actor': 'a' },
+        headers: { 'x-actor': 'a', authorization: `Bearer ${TOKEN}` },
         body: '[1]',
       });
     expect(response.status).toBe(400);

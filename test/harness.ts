@@ -1,6 +1,7 @@
 import { DEMO_DEFAULTS, demoSmokeInputs, demoValidators } from '../examples/demo-prompts';
 import {
   type CodeTextCatalog,
+  type EvalGateThresholds,
   InMemoryStore,
   type Logger,
   type MockModelClient,
@@ -50,6 +51,7 @@ export async function createHarness(
   options: {
     model?: MockModelOptions;
     limits?: object;
+    gate?: Partial<EvalGateThresholds>;
     smokeInputs?: typeof demoSmokeInputs;
     signal?: AbortSignal;
   } = {},
@@ -79,6 +81,8 @@ export async function createHarness(
     clock,
     logger,
     limits: options.limits,
+    // The fixtures run on a handful of inputs; the minimum sample has its own test.
+    gate: { minAnsweredPerArm: 1, ...options.gate },
     signal: options.signal,
   });
   queue.bind((id) => runner.run(id));

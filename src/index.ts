@@ -38,6 +38,7 @@ export * from './application/quality-alarm-service';
 // Infrastructure
 export * from './infrastructure/memory/memory-store';
 export * from './infrastructure/mock-model-client';
+export * from './infrastructure/http-model-client';
 export * from './infrastructure/json-schema-lite';
 export * from './infrastructure/postgres/postgres-store';
 export * from './infrastructure/postgres/migrate';

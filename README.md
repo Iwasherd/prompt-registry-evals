@@ -25,7 +25,7 @@ still answers, just worse. This project treats a prompt change like a deployment
 
 | Concern | Mechanism |
 |---|---|
-| Who changed what, when | immutable versions + audit row in the same transaction as the change |
+| Who changed what, when | immutable versions (enforced by a database trigger) + audit row in the same transaction as the change |
 | Is the new text any good | offline eval on real (sampled) inputs, both arms, gated before any traffic sees it |
 | Limit the blast radius | deterministic 10 % / 50 % canary by subject, then promote |
 | Undo | rollback to the code text, or to the previously retired stable, never gated |
@@ -140,6 +140,14 @@ A rollout needs the latest eval of that candidate to be `done` and `pass`, and i
 version the stable arm serves. Otherwise "the candidate passed against v1" would be used to ship it over v3
 (`PROMPT_EVAL_STALE`). Rollback is deliberately never gated: the path to safety must not depend on a model call.
 
+The gate compares point estimates (candidate format pass rate at least 95 % and within 5 points of the baseline;
+validator rate within 5 points), so it also refuses to decide on a handful of calls: each arm needs at least 10
+answered calls (`sample_too_small`). The run summary carries the Wilson 95 % interval of each arm's rate
+(`formatPassCi95`), the sampling controls that were requested (`temperature`, `seed`) and the minimum used, so a
+reviewer can see how much a "pass" is worth. What the gate does not do: test significance of the difference between
+arms. With the default 20 inputs x 2 reps it separates a clearly broken prompt from a healthy one, not two prompts a
+few points apart. Repeated calls of one input are not independent, so the intervals are optimistic.
+
 **6. The eval measures the prompt, not the provider.**
 - Inputs are the newest sampled production inputs (recorded at about 1 in 10 calls, bounded per key); a key without
   samples uses its smoke inputs; neither means a failed run with `no_inputs`.
@@ -171,7 +179,15 @@ days, `sigma = sqrt(p-bar (1 - p-bar) / n_d)`. Alarm on a day when
 
 Control limits widen automatically on quiet days (small *n*) and tighten on busy ones, so one failure out of five calls
 does not page anyone. Guards: a day needs at least 10 calls, a baseline at least 30 calls on at least 3 days, and
-`p-bar` is floored at 1 % so a perfect baseline does not make one failed call an alarm. The daily alarm check looks
+`p-bar` is floored at 1 % so a perfect baseline does not make one failed call an alarm.
+
+The sigma limits assume a normal approximation, which is poor for a small day against a small baseline rate: over a
+clean 3 x 10 baseline, 2 failures in 10 calls is 6 sigma on paper yet happens by chance about once in 230 days. So
+when `n * p-bar * (1 - p-bar)` is below 9 the chart also requires the day's failure count to be unlikely under the
+exact binomial law of the baseline rate (upper tail at most 0.135 % for rule 1 and 2.275 % for rule 2, the one-sided
+tails of 3 and 2 sigma). The check only ever raises a limit; above that variance the plain sigma rule applies
+unchanged. Limits of the chart: baseline days that were themselves alarms stay in the baseline, and daily counts are
+treated as independent (events about one subject cluster), so limits are somewhat too tight for clustered traffic. The daily alarm check looks
 at the last complete UTC day and reports an operation only when it alarmed yesterday and not the day before: a long
 incident is one message, not one a day, and the check keeps no state.
 
@@ -237,25 +253,37 @@ const prompt = resolver.resolve('summarize_ticket', codeText, { subjectId: 'user
 bun run serve                                  # in-memory store, mock model
 DATABASE_URL=postgres://... bun run serve      # Postgres adapter, migrations applied at start
 
-curl localhost:3000/keys
-curl -X POST localhost:3000/keys/summarize_ticket/drafts -H 'x-actor: alice' \
+export ADMIN_TOKEN=change-me-to-a-long-secret   # required, at least 16 characters
+AUTH="Authorization: Bearer $ADMIN_TOKEN"
+
+curl localhost:3000/keys -H "$AUTH"
+curl -X POST localhost:3000/keys/summarize_ticket/drafts -H "$AUTH" -H 'x-actor: alice' \
      -H 'content-type: application/json' -d '{"body":"...","note":"shorter"}'
-curl -X POST localhost:3000/keys/summarize_ticket/evals -H 'x-actor: alice' \
+curl -X POST localhost:3000/keys/summarize_ticket/evals -H "$AUTH" -H 'x-actor: alice' \
      -H 'content-type: application/json' -d '{"candidateVersionId":"<id>"}'
-curl -X POST localhost:3000/keys/summarize_ticket/rollout -H 'x-actor: alice' \
+curl -X POST localhost:3000/keys/summarize_ticket/rollout -H "$AUTH" -H 'x-actor: alice' \
      -H 'content-type: application/json' \
      -d '{"candidateVersionId":"<id>","percent":10,"expectedVersion":1,"reason":"canary"}'
-curl localhost:3000/stats/overview?window=7d
+curl -H "$AUTH" 'localhost:3000/stats/overview?window=7d'
 ```
 
-Routes are thin on purpose (validate transport data, call one use case, map the error code to a status); there is no
-authentication, the caller names itself in `x-actor`.
+Routes are thin on purpose (validate transport data, call one use case, map the error code to a status). Every route
+needs the shared bearer token (constant-time comparison); the acting admin is named in `x-actor` for the audit trail.
+That is the minimum for an example, not an identity system: a real deployment takes the actor from its verified
+session and puts the routes behind its own authorization.
 
 ### Plugging in a real model
 
-Implement `ModelClient` (two methods: `availability(operation)` and `call(request)`) over your provider SDK and map
-its failures to `answer` / `invalid_output` / `error` / `unavailable`. `createMockModelClient` shows the contract and is
-how every test makes "the candidate prompt" better or worse than the baseline.
+`createHttpModelClient({ endpoint, apiKey, model })` is a `fetch`-based adapter for any endpoint that speaks the common
+chat-completions shape (system + user messages in, `choices[0].message.content` out; `temperature` and `seed` are
+forwarded when an eval sets them). It maps a network failure, a timeout or a non-2xx status to `error` (kept out of the
+pass rates) and a non-JSON answer to a structured call to `invalid_output` (counted against the prompt). It is a small
+reference adapter, not a full SDK: no retries, streaming or provider-specific features.
+
+For another provider, implement `ModelClient` (two methods: `availability(operation)` and `call(request)`) and map its
+failures to `answer` / `invalid_output` / `error` / `unavailable`. `createMockModelClient` shows the contract and is how
+every test makes "the candidate prompt" better or worse than the baseline. There is no CLI: the examples are a demo
+script and the HTTP server.
 
 ## Layout
 
@@ -297,4 +325,5 @@ buffer overflow and write failures, and that audit rows never contain prompt tex
   else falls back to "a JSON object" and is counted in the run summary; swap in a full validator via
   `OutputSchemaCompiler` if you need one.
 - The p-chart tests failure *rate* only. Latency is reported (p50 / p95) but not charted.
-- No authentication or authorization: that belongs to the host application.
+- Authentication is a shared bearer token in the example server; real identity and authorization belong to the host
+  application.

@@ -69,6 +69,8 @@ export async function composeRegistry(deps: {
     formats: createJsonSchemaLiteCompiler(),
     smokeInputs: demoSmokeInputs,
     validators: demoValidators,
+    // The demo keys have 1-2 smoke inputs (2-4 answered calls per arm); a real deployment keeps the default of 10.
+    gate: { minAnsweredPerArm: 2 },
     clock,
     logger,
   });

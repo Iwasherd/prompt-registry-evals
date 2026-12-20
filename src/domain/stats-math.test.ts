@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { clusteredMean, percentile } from './stats-math';
+import { clusteredMean, minFailuresForTail, percentile, wilsonInterval } from './stats-math';
 
 describe('percentile', () => {
   test('interpolates like percentile_cont', () => {
@@ -56,5 +56,45 @@ describe('clusteredMean', () => {
       { value: 90, cluster: 'c' },
     ]);
     expect(result.ci95).toEqual([90, 90]);
+  });
+});
+
+describe('minFailuresForTail', () => {
+  test('matches the exact binomial tail for a tiny rate', () => {
+    // P(X >= 2 | 10, 0.01) = 0.00427 (> 0.00135), P(X >= 3 | 10, 0.01) = 0.000113.
+    expect(minFailuresForTail(10, 0.01, 0.00135)).toBe(3);
+    // P(X >= 2) = 0.00427 <= 0.02275 but P(X >= 1) = 0.0956 is not.
+    expect(minFailuresForTail(10, 0.01, 0.02275)).toBe(2);
+  });
+
+  test('is n + 1 when no count is unlikely enough, and handles the extremes', () => {
+    expect(minFailuresForTail(1, 0.5, 0.00135)).toBe(2);
+    expect(minFailuresForTail(10, 1, 0.5)).toBe(11);
+    expect(minFailuresForTail(0, 0.1, 0.5)).toBe(1);
+  });
+
+  test('approaches the normal limit for a large sample', () => {
+    // 10 % over 1000 calls: mean 100, sd 9.49; 3 sigma is about 128.5, the exact count is a little higher.
+    const k = minFailuresForTail(1000, 0.1, 0.00135);
+    expect(k).toBeGreaterThanOrEqual(129);
+    expect(k).toBeLessThanOrEqual(133);
+  });
+});
+
+describe('wilsonInterval', () => {
+  test('is null without trials and stays inside 0..1', () => {
+    expect(wilsonInterval(0, 0)).toBeNull();
+    const all = wilsonInterval(10, 10) as [number, number];
+    expect(all[1]).toBe(1);
+    expect(all[0]).toBeCloseTo(0.722, 2);
+    const none = wilsonInterval(0, 10) as [number, number];
+    expect(none[0]).toBe(0);
+    expect(none[1]).toBeCloseTo(0.278, 2);
+  });
+
+  test('narrows as the sample grows', () => {
+    const small = wilsonInterval(19, 20) as [number, number];
+    const large = wilsonInterval(190, 200) as [number, number];
+    expect(large[1] - large[0]).toBeLessThan(small[1] - small[0]);
   });
 });

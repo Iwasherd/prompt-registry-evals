@@ -202,6 +202,14 @@ export interface ModelRequest {
   mode: CallMode;
   /** Unique per call; also usable as an idempotency key. */
   requestKey: string;
+  /** Sampling controls an eval asks for; an adapter applies what its provider supports. */
+  sampling?: SamplingParams;
+}
+
+/** `null` means "provider default" (not controlled). */
+export interface SamplingParams {
+  temperature: number | null;
+  seed: number | null;
 }
 
 export type ModelResult =

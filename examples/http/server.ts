@@ -5,7 +5,8 @@ import { createApp } from './app';
 /**
  * Runs the example API on the in-memory store with a mock model:
  *   bun run serve
- *   curl localhost:3000/keys
+ *   ADMIN_TOKEN=<at least 16 characters> bun run serve
+ *   curl localhost:3000/keys -H "Authorization: Bearer $ADMIN_TOKEN"
  * Point DATABASE_URL at Postgres to use the SQL adapter instead.
  */
 const url = process.env.DATABASE_URL;
@@ -27,8 +28,15 @@ const model = createMockModelClient({
       : { kind: 'answer', output: { summary: 'A short summary.', sentiment: 'neutral' } },
 });
 
+const adminToken = process.env.ADMIN_TOKEN ?? '';
+if (adminToken.length < 16) {
+  throw new Error(
+    'Set ADMIN_TOKEN (at least 16 characters): every route needs it as a bearer token',
+  );
+}
+
 const registry = await composeRegistry({ store, model });
-const app = createApp(registry);
+const app = createApp(registry, { adminToken });
 const port = Number(process.env.PORT ?? 3000);
 console.log(`prompt registry example listening on http://localhost:${port}`);
 
