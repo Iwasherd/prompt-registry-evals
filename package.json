@@ -1,6 +1,7 @@
 {
   "name": "prompt-registry-evals",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "LLMOps toolkit: versioned prompt registry with canary rollout, offline eval gate, and quality control charts.",
   "type": "module",
   "main": "src/index.ts",

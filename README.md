@@ -327,3 +327,7 @@ buffer overflow and write failures, and that audit rows never contain prompt tex
 - The p-chart tests failure *rate* only. Latency is reported (p50 / p95) but not charted.
 - Authentication is a shared bearer token in the example server; real identity and authorization belong to the host
   application.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
